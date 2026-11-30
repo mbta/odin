@@ -25,6 +25,7 @@ from odin.utils.status import read_status
 from odin.utils.status import StatusValues
 from odin.utils.status import utc_now
 from odin.utils.locations import AFC_DATA
+from odin.utils.locations import AFC_RESTRICTED
 from odin.utils.locations import AFC_STATUS
 from odin.utils.locations import DATA_SPRINGBOARD
 from odin.utils.aws.s3 import list_objects, s3_folder
@@ -33,6 +34,7 @@ from odin.utils.aws.s3 import upload_file
 from odin.utils.aws.s3 import delete_objects
 from odin.utils.aws.s3 import S3Object
 from odin.ingestion.afc.afc_tables import API_TABLES_INSTANCE
+from odin.ingestion.afc.afc_tables import API_TABLES_RESTRICTED
 from odin.ingestion.afc.afc_tables import _ODIN_INSTANCE
 from odin.utils.parquet import ds_metadata_min_max
 from odin.utils.parquet import ds_from_path
@@ -55,6 +57,7 @@ API_ROOT = os.getenv("AFC_ROOT", "")
 
 # Per-table list of columns to remove before parquet sync/upload.
 # Populate this mapping with any identified PII fields for public AFC datasets.
+# Tables in API_TABLES_RESTRICTED are synced whole, so entries for them are ignored.
 API_TABLE_PII_DROP_COLUMNS: dict[str, list[str]] = {
     # "v_table_name": [
     #     "PII_column_1",
@@ -199,7 +202,10 @@ class ArchiveAFCAPI(OdinJob):
         """Create Job instance."""
         self.table = table
         self.start_kwargs = {"table": table}
-        self.export_folder = os.path.join(DATA_SPRINGBOARD, AFC_DATA, table)
+        # Restricted tables are synced whole to the restricted schema, never to the public one
+        self.restricted = table in API_TABLES_RESTRICTED
+        data_root = AFC_RESTRICTED if self.restricted else AFC_DATA
+        self.export_folder = os.path.join(DATA_SPRINGBOARD, data_root, table)
         self.pii_drop_columns: list[str] = []
         # Backlog recorded by re_run_check, published by _write_status. The defaults
         # are the caught-up answer: re_run_check only queries /count when this run
@@ -413,7 +419,8 @@ class ArchiveAFCAPI(OdinJob):
 
         # keep only configured columns that exist in API schema for this table
         # and deduplicate in case config values repeat.
-        table_drop_cols = API_TABLE_PII_DROP_COLUMNS.get(self.table, [])
+        # restricted tables keep every column
+        table_drop_cols = [] if self.restricted else API_TABLE_PII_DROP_COLUMNS.get(self.table, [])
         self.pii_drop_columns = sorted({col for col in table_drop_cols if col in schema_cols})
 
         # columns to be converted to datetime types
