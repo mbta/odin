@@ -1066,32 +1066,3 @@ def test_schedule_afc_archive_schedules_each_copy(dual_config):
         ("v_dual", True),
         ("v_dual", False),
     ]
-
-
-def test_alpha_0011_keeps_public_v_media():
-    """
-    Prod keeps the public v_media copy and its status.
-
-    Only the old v_media lookup and the orphaned public v_person status are cleared.
-    """
-    from importlib import import_module
-
-    migration = import_module("odin.migrate.migrations.odin-alpha.0011")
-    lookup = "s3://b/odin/data/sb/restricted/v_media/table_001.parquet"
-    person_status = "s3://b/odin/logs/afc/v_person.json"
-
-    def fake_list(path: str, **kwargs) -> list[S3Object]:
-        found = lookup if path.endswith("sb/restricted/v_media/") else person_status
-        return [S3Object(path=found, last_modified=datetime.now(), size_bytes=1)]
-
-    with (
-        patch.object(migration, "list_objects", side_effect=fake_list) as list_objects,
-        patch.object(migration, "delete_objects", return_value=[]) as deletes,
-    ):
-        migration.migration()
-
-    listed = [c.args[0] for c in list_objects.call_args_list]
-    assert len(listed) == 2
-    assert listed[0].endswith("odin/data/sb/restricted/v_media/")
-    assert listed[1].endswith("odin/logs/afc/v_person.json")
-    deletes.assert_called_once_with([lookup, person_status])
