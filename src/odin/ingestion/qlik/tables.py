@@ -92,7 +92,7 @@ TABLE_MANIFEST: Dict[str, List[str | None]] = {
     "EDW.MEDIA_TYPE_DIMENSION": ["alpha", "alpha", None],
     "EDW.MEMBER_DIMENSION": ["alpha", "alpha", None],
     "EDW.OPERATOR_DIMENSION": ["alpha", "alpha", None],
-    "EDW.PAL_CONFIRMATION": ["alpha", "alpha", None],
+    "EDW.PAL_CONFIRMATION": ["gamma", None, "gamma"],
     "EDW.PAL_DEBIT_CREDIT_FARE_MEDIA": ["alpha", "alpha", None],
     "EDW.PAL_PAYMENT_REQUEST": ["alpha", "alpha", None],
     "EDW.PAL_PAYMENT_REQUEST_DETAIL": ["alpha", "alpha", None],
