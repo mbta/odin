@@ -68,15 +68,82 @@ API_TABLES_BY_INSTANCE = {
     "delta": API_TABLES_DELTA,
 }
 
-# Tables in API_TABLES_RESTRICTED are synced to the restricted AFC schema.
-# They must also be assigned to an instance in the lists above (e.g. API_TABLES_BETA)
-# If a table only needs a few columns removed, use API_TABLE_PII_DROP_COLUMNS instead
+# Each AFC table can be archived in the non-restricted schema, the restricted schema, or both.
+#
+# To minimize the possibility of accidentally exposing restricted data in the
+# non-restricted schema, if a table is added to `API_TABLES_RESTRICTED` it is *only*
+# available in the restricted schema *unless you explicitly define*
+# `API_RESTRICTED_PUBLIC_COLUMNS`, which whitelists columns that should be allowed
+# in the non-restricted schema. Whitelisting columns is both necessary and sufficient
+# to make data from restricted tables more broadly available
+#
+# Tables in the restricted schema have status objects with `__restricted` appended
+#
+# Any tables listed here must also be assigned to an instance in the lists above
+# (e.g. `API_TABLES_BETA`)
 API_TABLES_RESTRICTED: list[str] = [
     "v_media",
     "v_person",
 ]
 
+# Adding a restricted table here ensures that it also gets a public copy, with ONLY
+# these columns included. Must include job_id
+API_RESTRICTED_PUBLIC_COLUMNS: dict[str, list[str]] = {
+    "v_media": [
+        "job_id",
+        "identity_value",
+        "mediumid",
+        "idtype",
+        "mediumstatus",
+        "tat",
+        "expirationtimestamp",
+        "statuschangetimestamp",
+    ],
+}
+
+_not_restricted = set(API_RESTRICTED_PUBLIC_COLUMNS) - set(API_TABLES_RESTRICTED)
+assert not _not_restricted, (
+    f"API_RESTRICTED_PUBLIC_COLUMNS tables missing from API_TABLES_RESTRICTED: "
+    f"{sorted(_not_restricted)}"
+)
+_no_job_id = [t for t, cols in API_RESTRICTED_PUBLIC_COLUMNS.items() if "job_id" not in cols]
+assert not _no_job_id, f"API_RESTRICTED_PUBLIC_COLUMNS must include job_id: {_no_job_id}"
+
+
+def has_restricted_copy(table: str) -> bool:
+    """Whether `table` is archived, every column, to the restricted schema."""
+    return table in API_TABLES_RESTRICTED
+
+
+def has_public_copy(table: str) -> bool:
+    """
+    Whether `table` is archived to the public schema.
+
+    True for every unrestricted table. A restricted table only has a public copy when
+    API_RESTRICTED_PUBLIC_COLUMNS lists the columns it may publish.
+    """
+    return table not in API_TABLES_RESTRICTED or table in API_RESTRICTED_PUBLIC_COLUMNS
+
+
+def afc_status_key(table: str, restricted: bool) -> str:
+    """
+    Name of the status object for one copy of `table`, unique across copies.
+
+    Only used for status objects; the dataset folder (and so the DuckDB view) keeps the
+    bare table name under the public or restricted schema.
+    """
+    return f"{table}__restricted" if restricted else table
+
+
 API_TABLES = API_TABLES_ALPHA + API_TABLES_BETA + API_TABLES_GAMMA + API_TABLES_DELTA
 
 _ODIN_INSTANCE = get_odin_instance()
 API_TABLES_INSTANCE = API_TABLES_BY_INSTANCE[_ODIN_INSTANCE]
+
+# Status objects this instance is expected to publish, one per archived copy
+API_STATUS_KEYS_INSTANCE: list[str] = []
+for _table in API_TABLES_INSTANCE:
+    if has_restricted_copy(_table):
+        API_STATUS_KEYS_INSTANCE.append(afc_status_key(_table, restricted=True))
+    if has_public_copy(_table):
+        API_STATUS_KEYS_INSTANCE.append(afc_status_key(_table, restricted=False))

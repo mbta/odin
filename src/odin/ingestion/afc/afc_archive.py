@@ -34,7 +34,11 @@ from odin.utils.aws.s3 import upload_file
 from odin.utils.aws.s3 import delete_objects
 from odin.utils.aws.s3 import S3Object
 from odin.ingestion.afc.afc_tables import API_TABLES_INSTANCE
+from odin.ingestion.afc.afc_tables import API_RESTRICTED_PUBLIC_COLUMNS
 from odin.ingestion.afc.afc_tables import API_TABLES_RESTRICTED
+from odin.ingestion.afc.afc_tables import afc_status_key
+from odin.ingestion.afc.afc_tables import has_public_copy
+from odin.ingestion.afc.afc_tables import has_restricted_copy
 from odin.ingestion.afc.afc_tables import _ODIN_INSTANCE
 from odin.utils.parquet import ds_metadata_min_max
 from odin.utils.parquet import ds_from_path
@@ -55,23 +59,14 @@ NEXT_RUN_BETA = 60 * 15  # 15 minutes
 
 API_ROOT = os.getenv("AFC_ROOT", "")
 
-# Per-table list of columns to remove before parquet sync/upload.
-# Populate this mapping with any identified PII fields for public AFC datasets.
-# Tables in API_TABLES_RESTRICTED are synced whole, so entries for them are ignored.
-API_TABLE_PII_DROP_COLUMNS: dict[str, list[str]] = {
-    # "v_table_name": [
-    #     "PII_column_1",
-    #     "PII_column_2",
-    # ]
-}
-
-
+# Data starts loading AFTER the job_id specified here
 API_TABLE_START_JOBID = {}
 if os.getenv("ECS_TASK_GROUP", "").startswith("family:odin-prod"):
     API_TABLE_START_JOBID.update(
         {
             "v_salesdetail": 10607794,
             "v_salestransaction": 10607904,
+            "v_media": 19897407,
         }
     )
 
@@ -198,15 +193,28 @@ def verify_downloads(path: str, schema: pl.Schema, download_jobs: APICounts) -> 
 class ArchiveAFCAPI(OdinJob):
     """Combine AFC API files into single parquet file."""
 
-    def __init__(self, table: str) -> None:
-        """Create Job instance."""
+    def __init__(self, table: str, restricted: bool = False) -> None:
+        """
+        Create Job instance for one copy of `table`.
+
+        :param table: AFC API table name
+        :param restricted: True for the whole-table copy in the restricted schema, False for
+            the public copy. The table must have that copy (has_restricted_copy or
+            has_public_copy).
+        """
+        if restricted and not has_restricted_copy(table):
+            raise ValueError(f"{table!r} has no restricted copy")
+        if not restricted and not has_public_copy(table):
+            raise ValueError(f"{table!r} has no public copy")
         self.table = table
-        self.start_kwargs = {"table": table}
-        # Restricted tables are synced whole to the restricted schema, never to the public one
-        self.restricted = table in API_TABLES_RESTRICTED
-        data_root = AFC_RESTRICTED if self.restricted else AFC_DATA
+        self.restricted = restricted
+        self.start_kwargs = {"table": table, "restricted": restricted}
+        data_root = AFC_RESTRICTED if restricted else AFC_DATA
         self.export_folder = os.path.join(DATA_SPRINGBOARD, data_root, table)
-        self.pii_drop_columns: list[str] = []
+        self.status_key = afc_status_key(table, restricted)
+        # Set by setup_job for the public copy of a restricted table: the only columns
+        # synced. None means every column.
+        self.public_columns: list[str] | None = None
         # Backlog recorded by re_run_check, published by _write_status. The defaults
         # are the caught-up answer: re_run_check only queries /count when this run
         # downloaded something, and downloading nothing means nothing was available.
@@ -395,7 +403,7 @@ class ArchiveAFCAPI(OdinJob):
             `count` endpoint should always return some amount of job_id's, even when called
             with only "table_name" parameter.
         """
-        log = ProcessLog("setup_job", table=self.table)
+        log = ProcessLog("setup_job", table=self.table, restricted=self.restricted)
         # set self.schema
         tableinfos_url = f"{API_ROOT}/tableinfos"
 
@@ -417,11 +425,20 @@ class ArchiveAFCAPI(OdinJob):
         self.schema = make_pl_schema(schemas_dict[self.table])
         schema_cols = set(self.schema.names())
 
-        # keep only configured columns that exist in API schema for this table
-        # and deduplicate in case config values repeat.
-        # restricted tables keep every column
-        table_drop_cols = [] if self.restricted else API_TABLE_PII_DROP_COLUMNS.get(self.table, [])
-        self.pii_drop_columns = sorted({col for col in table_drop_cols if col in schema_cols})
+        # Which columns this copy syncs:
+        #   restricted copy                    every column
+        #   public copy of a restricted table  only the API_RESTRICTED_PUBLIC_COLUMNS allowlist
+        #   public copy of any other table     every column
+        if not self.restricted and self.table in API_TABLES_RESTRICTED:
+            allowlist = API_RESTRICTED_PUBLIC_COLUMNS[self.table]
+            # API column order, so new files match those already in the public copy
+            self.public_columns = [col for col in self.schema.names() if col in allowlist]
+            # Withheld columns include any added upstream since the allowlist was written;
+            # logged so new columns can be reviewed for publishing.
+            log.add_metadata(
+                withheld_columns=",".join(sorted(schema_cols - set(allowlist))),
+                missing_public_columns=",".join(sorted(set(allowlist) - schema_cols)),
+            )
 
         # columns to be converted to datetime types
         # default polars datetime parser can not understand S&B timestamp string format
@@ -604,8 +621,8 @@ class ArchiveAFCAPI(OdinJob):
                 json_file.absolute(),
                 schema=self.schema,
             ).with_columns(pl.col(self.ts_cols).str.head(19).str.to_datetime("%Y-%m-%d %H:%M:%S"))
-            if self.pii_drop_columns:
-                lf = lf.drop(self.pii_drop_columns)
+            if self.public_columns is not None:
+                lf = lf.select(self.public_columns)
             lf.sink_parquet(
                 pq_path,
                 compression="zstd",
@@ -731,7 +748,7 @@ class ArchiveAFCAPI(OdinJob):
         now = utc_now()
         snapshot = self.post_snapshot or self._s3_parquet_snapshot()
         row_count = snapshot["total_rows"]
-        prev = read_status(AFC_STATUS, self.table, self.scratch)
+        prev = read_status(AFC_STATUS, self.status_key, self.scratch)
         # pending_since measures how long the pipeline has been behind the API
         pending_since = None
         if self.jobs_lag > 0:
@@ -743,6 +760,8 @@ class ArchiveAFCAPI(OdinJob):
             first_seen = iso_as_datetime(prev.get("api_latest_job_first_seen")) or now
         status: dict[str, StatusValues] = {
             "table": self.table,
+            "restricted": self.restricted,
+            "export_folder": self.export_folder,
             "table_type": getattr(self, "table_type", None),
             "table_frequency": self.table_frequency,
             "last_run": now.isoformat(),
@@ -781,7 +800,7 @@ class ArchiveAFCAPI(OdinJob):
         elif self.rows_lag == 0:
             progress["catchup_processing_seconds"] = 0
         status.update(progress)
-        publish_status(AFC_STATUS, self.table, self.scratch, status)
+        publish_status(AFC_STATUS, self.status_key, self.scratch, status)
 
     def run(self) -> int:
         """
@@ -800,7 +819,6 @@ class ArchiveAFCAPI(OdinJob):
         May 12, 2025 - API has been updated to always return results from "count" endpoint.
         June 2, 2025 - Updated to handle "static" and "transactional" table types.
         """
-        self.start_kwargs = {"table": self.table}
         self._run_started = time.perf_counter()
         # Current timetout set to 10 mins, for full PROD deployment should be no more than 2 mins.
         self.req_pool = urllib3.PoolManager(
@@ -820,8 +838,14 @@ def schedule_afc_archive(schedule: sched.scheduler) -> None:
     """
     Schedule All Jobs for AFC API Archive process.
 
+    A table with both a restricted and a public copy gets one job per copy.
+
     :param schedule: application scheduler
     """
     for table in API_TABLES_INSTANCE:
-        job = ArchiveAFCAPI(table)
-        schedule.enter(0, 1, job_proc_schedule, (job, schedule))
+        if has_restricted_copy(table):
+            job = ArchiveAFCAPI(table, restricted=True)
+            schedule.enter(0, 1, job_proc_schedule, (job, schedule))
+        if has_public_copy(table):
+            job = ArchiveAFCAPI(table, restricted=False)
+            schedule.enter(0, 1, job_proc_schedule, (job, schedule))
