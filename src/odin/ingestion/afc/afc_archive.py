@@ -448,6 +448,9 @@ class ArchiveAFCAPI(OdinJob):
             if "timestamp" in ti["data_type"]
         ]
 
+        if self.public_columns is not None:
+            self.ts_cols = [col for col in self.ts_cols if col in self.public_columns]
+
         # set self.table_type
         # this determines of process performs incremental load or full refresh
         self.table_type = schemas_dict[self.table]["type"]
