@@ -270,9 +270,6 @@ def test_sync_parquet_bad_type(
 @patch("odin.ingestion.afc.afc_archive.delete_objects")
 @patch("odin.ingestion.afc.afc_archive.upload_file")
 @patch("odin.ingestion.afc.afc_archive.download_object")
-@patch.dict(
-    "odin.ingestion.afc.afc_archive.API_TABLE_PII_DROP_COLUMNS", {"test_table": ["pii_value"]}
-)
 def test_sync_parquet_static(
     dl_obj: MagicMock, mock_upload: MagicMock, del_obj: MagicMock, ls_obj: MagicMock, tmpdir
 ):
@@ -389,45 +386,6 @@ def test_sync_parquet_lists_folder_scoped_prefix(
         listed_prefix = c.args[0]
         assert listed_prefix.endswith("/"), f"listing not folder-scoped: {listed_prefix!r}"
         assert listed_prefix.rstrip("/").endswith("/v_entitlements")
-
-
-@patch("odin.ingestion.afc.afc_archive.list_objects")
-@patch("odin.ingestion.afc.afc_archive.delete_objects")
-@patch("odin.ingestion.afc.afc_archive.upload_file")
-@patch("odin.ingestion.afc.afc_archive.download_object")
-@patch.dict(
-    "odin.ingestion.afc.afc_archive.API_TABLE_PII_DROP_COLUMNS", {"test_table": ["pii_value"]}
-)
-def test_sync_parquet_drops_pii_columns(
-    dl_obj: MagicMock, mock_upload: MagicMock, del_obj: MagicMock, ls_obj: MagicMock, tmpdir
-):
-    """Configured table columns should be removed before parquet upload."""
-    export = "bucket"
-    data = [
-        {"job_id": 1, "value": "sid_1", "pii_value": "secret"},
-        {"job_id": 1, "value": "sid_1", "pii_value": "secret"},
-    ]
-    pl.DataFrame(data).write_ndjson(os.path.join(tmpdir, "1.json"))
-
-    job = ArchiveAFCAPI("test_table")
-    job.tmpdir = tmpdir
-    job.schema = pl.Schema({"job_id": pl.Int64(), "value": pl.String(), "pii_value": pl.String()})
-    job.pii_drop_columns = ["pii_value"]
-    job.table_type = "static"
-    job.ts_cols = []
-    job.export_folder = export
-    ls_obj.return_value = []
-
-    job.sync_parquet()
-
-    export_file = os.path.join(tmpdir, export, "table_001.parquet")
-    out_cols = pl.scan_parquet(export_file).collect_schema().names()
-    assert "pii_value" not in out_cols
-    assert set(out_cols) == {"job_id", "value"}
-
-    mock_upload.assert_called_once_with(export_file, f"{export}/table_001.parquet")
-    del_obj.assert_called_once_with([])
-    dl_obj.assert_not_called()
 
 
 _FakeRequestResponse = MagicMock()
@@ -912,3 +870,199 @@ def test_write_status_nests_column_timestamps():
         job._write_status(next_run_secs=300)
 
     assert captured["payload"]["max_column_timestamps"] == maxes
+
+
+# ===========================================================================
+# Restricted / public copies of the same table
+# ===========================================================================
+
+
+@pytest.fixture
+def dual_config():
+    """
+    `v_dual` has both copies, `v_restricted` is restricted-only, others are public-only.
+
+    `v_dual` publishes only an allowlist to its public copy.
+    """
+    restricted = ["v_dual", "v_restricted"]
+    public_columns = {"v_dual": ["job_id", "value"]}
+    with (
+        patch("odin.ingestion.afc.afc_tables.API_TABLES_RESTRICTED", restricted),
+        patch("odin.ingestion.afc.afc_tables.API_RESTRICTED_PUBLIC_COLUMNS", public_columns),
+        patch("odin.ingestion.afc.afc_archive.API_TABLES_RESTRICTED", restricted),
+        patch("odin.ingestion.afc.afc_archive.API_RESTRICTED_PUBLIC_COLUMNS", public_columns),
+    ):
+        yield
+
+
+def test_has_copy(dual_config):
+    """Each table is archived to the schemas its configuration allows."""
+    from odin.ingestion.afc.afc_tables import has_public_copy
+    from odin.ingestion.afc.afc_tables import has_restricted_copy
+
+    assert has_public_copy("v_public") and not has_restricted_copy("v_public")
+    assert has_restricted_copy("v_restricted") and not has_public_copy("v_restricted")
+    assert has_restricted_copy("v_dual") and has_public_copy("v_dual")
+
+
+def test_status_keys_are_unique_per_copy():
+    """Restricted copies get a suffixed status key; dataset folders keep the bare name."""
+    from odin.ingestion.afc.afc_tables import API_STATUS_KEYS_INSTANCE
+    from odin.ingestion.afc.afc_tables import afc_status_key
+
+    assert afc_status_key("v_media", True) == "v_media__restricted"
+    assert afc_status_key("v_media", False) == "v_media"
+    # Tests resolve to the alpha instance, which holds both configured restricted tables.
+    assert {"v_media", "v_media__restricted", "v_person__restricted"} <= set(
+        API_STATUS_KEYS_INSTANCE
+    )
+    assert "v_person" not in API_STATUS_KEYS_INSTANCE
+    assert len(API_STATUS_KEYS_INSTANCE) == len(set(API_STATUS_KEYS_INSTANCE))
+
+
+def test_job_copies_use_separate_folders_and_status_keys(dual_config):
+    """Both copies of a dual table share a folder name but not a schema or status key."""
+    restricted = ArchiveAFCAPI("v_dual", restricted=True)
+    public = ArchiveAFCAPI("v_dual", restricted=False)
+
+    assert restricted.export_folder.endswith("odin/data/sb/restricted/v_dual")
+    assert public.export_folder.endswith("odin/data/sb/api/v_dual")
+    assert restricted.status_key == "v_dual__restricted"
+    assert public.status_key == "v_dual"
+    assert restricted.start_kwargs == {"table": "v_dual", "restricted": True}
+
+
+def test_job_rejects_unconfigured_copy(dual_config):
+    """A restricted-only table never gets a public job, and vice versa."""
+    with pytest.raises(ValueError, match="no public copy"):
+        ArchiveAFCAPI("v_restricted")
+    with pytest.raises(ValueError, match="no restricted copy"):
+        ArchiveAFCAPI("v_public", restricted=True)
+
+
+def _tableinfos_response(table: str, columns: list[str]) -> MagicMock:
+    response = MagicMock()
+    response.json.return_value = [
+        {
+            table: {
+                "table_infos": [{"column_name": c, "data_type": "text"} for c in columns],
+                "type": "transactional",
+                "frequency": "daily",
+            }
+        }
+    ]
+    return response
+
+
+@pytest.mark.parametrize(
+    ("table", "restricted", "expected_public"),
+    [
+        # restricted copy: every column
+        ("v_dual", True, None),
+        # public copy of a restricted table: only the allowlist
+        ("v_dual", False, ["job_id", "value"]),
+        # public copy of an unrestricted table: every column
+        ("v_public", False, None),
+    ],
+)
+@patch("odin.ingestion.afc.afc_archive.list_objects", return_value=[])
+def test_setup_job_columns_per_copy(
+    list_objects: MagicMock,
+    dual_config,
+    table: str,
+    restricted: bool,
+    expected_public: list[str] | None,
+):
+    """Each copy syncs the columns its configuration allows (None means every column)."""
+    job = ArchiveAFCAPI(table, restricted=restricted)
+    response = _tableinfos_response(table, ["job_id", "value", "pii_value"])
+    with patch.object(ArchiveAFCAPI, "make_request", return_value=response):
+        job.setup_job()
+
+    assert job.public_columns == expected_public
+
+
+@patch("odin.ingestion.afc.afc_archive.list_objects", return_value=[])
+def test_setup_job_withholds_new_upstream_columns(list_objects: MagicMock, dual_config):
+    """A column added upstream to a restricted table stays out of its public copy."""
+    job = ArchiveAFCAPI("v_dual", restricted=False)
+    response = _tableinfos_response("v_dual", ["value", "new_pii", "job_id"])
+    with patch.object(ArchiveAFCAPI, "make_request", return_value=response):
+        job.setup_job()
+
+    # in API order, not allowlist order, to match files already published
+    assert job.public_columns == ["value", "job_id"]
+
+
+@patch("odin.ingestion.afc.afc_archive.list_objects", return_value=[])
+@patch("odin.ingestion.afc.afc_archive.delete_objects")
+@patch("odin.ingestion.afc.afc_archive.upload_file")
+@patch("odin.ingestion.afc.afc_archive.download_object")
+def test_sync_parquet_public_copy_writes_only_allowlist(
+    dl_obj: MagicMock, mock_upload: MagicMock, del_obj: MagicMock, ls_obj: MagicMock, tmpdir
+):
+    """Only allowlisted columns reach the parquet, whatever else the API sends."""
+    pl.DataFrame([{"job_id": 1, "value": "a", "pii_value": "secret"}]).write_ndjson(
+        os.path.join(tmpdir, "1.json")
+    )
+    job = ArchiveAFCAPI("test_table")
+    job.tmpdir = tmpdir
+    job.schema = pl.Schema({"job_id": pl.Int64(), "value": pl.String(), "pii_value": pl.String()})
+    job.public_columns = ["job_id", "value"]
+    job.table_type = "static"
+    job.ts_cols = []
+    job.export_folder = "bucket"
+
+    job.sync_parquet()
+
+    export_file = os.path.join(tmpdir, "bucket", "table_001.parquet")
+    assert pl.scan_parquet(export_file).collect_schema().names() == ["job_id", "value"]
+
+
+def test_write_status_restricted_copy_uses_suffixed_key(dual_config):
+    """The restricted copy publishes to <table>__restricted.json and says so in the payload."""
+    job = ArchiveAFCAPI("v_dual", restricted=True)
+    job.post_snapshot = {
+        "object_count": 1,
+        "total_size_bytes": 10,
+        "total_rows": 5,
+        "min_job_id": 1,
+        "max_job_id": 1,
+    }
+    captured: dict = {}
+
+    def fake_upload(src, dst, **kwargs):
+        captured["dst"] = dst
+        captured["payload"] = json.loads(open(src).read())
+
+    with (
+        patch("odin.utils.status.upload_file", fake_upload),
+        patch("odin.utils.status.download_object", return_value=False) as download,
+    ):
+        job._write_status(next_run_secs=300)
+
+    # prev is read from the same key it is published to
+    assert download.call_args.args[0].endswith("odin/logs/afc/v_dual__restricted.json")
+    assert captured["dst"].endswith("odin/logs/afc/v_dual__restricted.json")
+    assert captured["payload"]["table"] == "v_dual"
+    assert captured["payload"]["restricted"] is True
+    assert captured["payload"]["export_folder"].endswith("sb/restricted/v_dual")
+
+
+def test_schedule_afc_archive_schedules_each_copy(dual_config):
+    """Dual tables get one scheduled job per copy."""
+    from odin.ingestion.afc.afc_archive import schedule_afc_archive
+
+    schedule = MagicMock()
+    with patch(
+        "odin.ingestion.afc.afc_archive.API_TABLES_INSTANCE", ["v_public", "v_restricted", "v_dual"]
+    ):
+        schedule_afc_archive(schedule)
+
+    jobs = [c.args[3][0] for c in schedule.enter.call_args_list]
+    assert [(j.table, j.restricted) for j in jobs] == [
+        ("v_public", False),
+        ("v_restricted", True),
+        ("v_dual", True),
+        ("v_dual", False),
+    ]
