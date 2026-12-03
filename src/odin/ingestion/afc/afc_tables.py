@@ -81,13 +81,20 @@ API_TABLES_BY_INSTANCE = {
 #
 # Any tables listed here must also be assigned to an instance in the lists above
 # (e.g. `API_TABLES_BETA`)
+#
+# This applies to the initial configuration of a table. If you add an existing table
+# to API_TABLES_RESTRICTED, you will also need to put in a migration to remove it
+# from the non-restricted schema in S3, as this does not automatically delete the data
 API_TABLES_RESTRICTED: list[str] = [
     "v_media",
     "v_person",
 ]
 
 # Adding a restricted table here ensures that it also gets a public copy, with ONLY
-# these columns included. Must include job_id
+# these columns included. Must include job_id.
+# This applies to the initial configuration of a table. If you remove columns here
+# for an existing table, you will also need to put in a migration to remove them
+# from the existing data in S3
 API_RESTRICTED_PUBLIC_COLUMNS: dict[str, list[str]] = {
     "v_media": [
         "job_id",
