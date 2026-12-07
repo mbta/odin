@@ -97,7 +97,7 @@ GROUPS: dict[str, Group] = {
         "TABLE_MANIFEST",
         manifest_index="DELTA_FACT_JOB_IND",
     ),
-    "AFC": Group(AFC_STATUS, "odin.ingestion.afc.afc_tables", "API_TABLES_INSTANCE"),
+    "AFC": Group(AFC_STATUS, "odin.ingestion.afc.afc_tables", "API_STATUS_KEYS_INSTANCE"),
     "masabi": Group(MASABI_STATUS, "odin.ingestion.masabi.masabi_tables", "TABLES_INSTANCE"),
     "mat_view": Group(
         MATERIALIZED_VIEW_STATUS,
