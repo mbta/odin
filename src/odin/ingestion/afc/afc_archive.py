@@ -69,6 +69,7 @@ if os.getenv("ECS_TASK_GROUP", "").startswith("family:odin-prod"):
         {
             "v_salesdetail": 10607794,
             "v_salestransaction": 10607904,
+            "v_media": 19897407,
         }
     )
 
