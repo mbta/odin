@@ -72,7 +72,6 @@ API_TABLES_BY_INSTANCE = {
 # They must also be assigned to an instance in the lists above (e.g. API_TABLES_BETA)
 # If a table only needs a few columns removed, use API_TABLE_PII_DROP_COLUMNS instead
 API_TABLES_RESTRICTED: list[str] = [
-    "v_media",
     "v_person",
 ]
 
