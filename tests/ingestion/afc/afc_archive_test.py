@@ -1001,7 +1001,7 @@ def test_setup_job_withholds_new_upstream_columns(list_objects: MagicMock, dual_
 def test_sync_parquet_public_copy_writes_only_allowlist(
     dl_obj: MagicMock, mock_upload: MagicMock, del_obj: MagicMock, ls_obj: MagicMock, tmpdir
 ):
-    """Only allowlisted columns reach the parquet, whatever else the API sends."""
+    """Only allowlisted columns reach the parquet."""
     pl.DataFrame([{"job_id": 1, "value": "a", "pii_value": "secret"}]).write_ndjson(
         os.path.join(tmpdir, "1.json")
     )
