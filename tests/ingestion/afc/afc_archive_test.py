@@ -904,6 +904,26 @@ def test_has_copy(dual_config):
     assert has_restricted_copy("v_dual") and has_public_copy("v_dual")
 
 
+def test_public_column_tables_are_restricted():
+    """Every table with a public column allowlist is a restricted table."""
+    from odin.ingestion.afc.afc_tables import API_RESTRICTED_PUBLIC_COLUMNS
+    from odin.ingestion.afc.afc_tables import API_TABLES_RESTRICTED
+
+    not_restricted = set(API_RESTRICTED_PUBLIC_COLUMNS) - set(API_TABLES_RESTRICTED)
+    assert not not_restricted, (
+        f"API_RESTRICTED_PUBLIC_COLUMNS tables missing from API_TABLES_RESTRICTED: "
+        f"{sorted(not_restricted)}"
+    )
+
+
+def test_public_columns_include_job_id():
+    """Every public column allowlist includes job_id."""
+    from odin.ingestion.afc.afc_tables import API_RESTRICTED_PUBLIC_COLUMNS
+
+    no_job_id = [t for t, cols in API_RESTRICTED_PUBLIC_COLUMNS.items() if "job_id" not in cols]
+    assert not no_job_id, f"API_RESTRICTED_PUBLIC_COLUMNS must include job_id: {no_job_id}"
+
+
 def test_status_keys_are_unique_per_copy():
     """Restricted copies get a suffixed status key; dataset folders keep the bare name."""
     from odin.ingestion.afc.afc_tables import API_STATUS_KEYS_INSTANCE

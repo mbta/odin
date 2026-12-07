@@ -108,14 +108,6 @@ API_RESTRICTED_PUBLIC_COLUMNS: dict[str, list[str]] = {
     ],
 }
 
-_not_restricted = set(API_RESTRICTED_PUBLIC_COLUMNS) - set(API_TABLES_RESTRICTED)
-assert not _not_restricted, (
-    f"API_RESTRICTED_PUBLIC_COLUMNS tables missing from API_TABLES_RESTRICTED: "
-    f"{sorted(_not_restricted)}"
-)
-_no_job_id = [t for t, cols in API_RESTRICTED_PUBLIC_COLUMNS.items() if "job_id" not in cols]
-assert not _no_job_id, f"API_RESTRICTED_PUBLIC_COLUMNS must include job_id: {_no_job_id}"
-
 
 def has_restricted_copy(table: str) -> bool:
     """Whether `table` is archived, every column, to the restricted schema."""
