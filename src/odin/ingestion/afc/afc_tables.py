@@ -87,6 +87,7 @@ API_TABLES_BY_INSTANCE = {
 # from the non-restricted schema in S3, as this does not automatically delete the data
 API_TABLES_RESTRICTED: list[str] = [
     "v_person",
+    "v_media",
 ]
 
 # Adding a restricted table here ensures that it also gets a public copy, with ONLY
