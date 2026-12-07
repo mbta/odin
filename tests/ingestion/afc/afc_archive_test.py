@@ -889,7 +889,6 @@ def dual_config():
     with (
         patch("odin.ingestion.afc.afc_tables.API_TABLES_RESTRICTED", restricted),
         patch("odin.ingestion.afc.afc_tables.API_RESTRICTED_PUBLIC_COLUMNS", public_columns),
-        patch("odin.ingestion.afc.afc_archive.API_TABLES_RESTRICTED", restricted),
         patch("odin.ingestion.afc.afc_archive.API_RESTRICTED_PUBLIC_COLUMNS", public_columns),
     ):
         yield
