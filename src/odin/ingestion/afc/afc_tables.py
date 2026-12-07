@@ -19,7 +19,6 @@ API_TABLES_ALPHA = [
     "v_inspections",
     "v_legal_persons",
     "v_lines",
-    "v_media",
     "v_medium_types",
     "v_moneycontainercontentsum",
     "v_moneycontainersum",
@@ -67,14 +66,6 @@ API_TABLES_BY_INSTANCE = {
     "gamma": API_TABLES_GAMMA,
     "delta": API_TABLES_DELTA,
 }
-
-# Tables in API_TABLES_RESTRICTED are synced to the restricted AFC schema.
-# They must also be assigned to an instance in the lists above (e.g. API_TABLES_BETA)
-# If a table only needs a few columns removed, use API_TABLE_PII_DROP_COLUMNS instead
-API_TABLES_RESTRICTED: list[str] = [
-    "v_media",
-    "v_person",
-]
 
 API_TABLES = API_TABLES_ALPHA + API_TABLES_BETA + API_TABLES_GAMMA + API_TABLES_DELTA
 
