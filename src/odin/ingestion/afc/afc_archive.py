@@ -429,7 +429,7 @@ class ArchiveAFCAPI(OdinJob):
         #   restricted copy                    every column
         #   public copy of a restricted table  only the API_RESTRICTED_PUBLIC_COLUMNS allowlist
         #   public copy of any other table     every column
-        if not self.restricted and self.table in API_TABLES_RESTRICTED:
+        if not self.restricted and has_restricted_copy(self.table):
             allowlist = API_RESTRICTED_PUBLIC_COLUMNS[self.table]
             # API column order, so new files match those already in the public copy
             self.public_columns = [col for col in self.schema.names() if col in allowlist]
