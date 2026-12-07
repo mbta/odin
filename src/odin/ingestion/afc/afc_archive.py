@@ -59,10 +59,9 @@ API_ROOT = os.getenv("AFC_ROOT", "")
 # Populate this mapping with any identified PII fields for public AFC datasets.
 # Tables in API_TABLES_RESTRICTED are synced whole, so entries for them are ignored.
 API_TABLE_PII_DROP_COLUMNS: dict[str, list[str]] = {
-    # "v_table_name": [
-    #     "PII_column_1",
-    #     "PII_column_2",
-    # ]
+    "v_media": [
+        "engraveid",
+    ]
 }
 
 
