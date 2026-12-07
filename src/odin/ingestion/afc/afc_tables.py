@@ -86,7 +86,6 @@ API_TABLES_BY_INSTANCE = {
 # to API_TABLES_RESTRICTED, you will also need to put in a migration to remove it
 # from the non-restricted schema in S3, as this does not automatically delete the data
 API_TABLES_RESTRICTED: list[str] = [
-    "v_media",
     "v_person",
 ]
 
