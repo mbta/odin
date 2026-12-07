@@ -35,7 +35,6 @@ from odin.utils.aws.s3 import delete_objects
 from odin.utils.aws.s3 import S3Object
 from odin.ingestion.afc.afc_tables import API_TABLES_INSTANCE
 from odin.ingestion.afc.afc_tables import API_RESTRICTED_PUBLIC_COLUMNS
-from odin.ingestion.afc.afc_tables import API_TABLES_RESTRICTED
 from odin.ingestion.afc.afc_tables import afc_status_key
 from odin.ingestion.afc.afc_tables import has_public_copy
 from odin.ingestion.afc.afc_tables import has_restricted_copy
