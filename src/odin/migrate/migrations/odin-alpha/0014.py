@@ -1,8 +1,7 @@
 import os
 import tempfile
 
-import pyarrow.compute as pc
-import pyarrow.parquet as pq
+import polars as pl
 
 from odin.utils.aws.ecs import AWS_ENV
 from odin.utils.aws.s3 import delete_objects
@@ -29,14 +28,9 @@ def trim_file(path: str) -> None:
         if not download_object(path, old_path):
             raise IOError(f"Failed to download {path}")
 
-        old = pq.ParquetFile(old_path)
-        with pq.ParquetWriter(
-            new_path, old.schema_arrow, compression="zstd", compression_level=3
-        ) as writer:
-            for i in range(old.num_row_groups):
-                keep = old.read_row_group(i).filter(pc.field("job_id") >= START_JOB_ID)
-                if keep.num_rows > 0:
-                    writer.write_table(keep)
+        pl.scan_parquet(old_path).filter(pl.col("job_id") >= START_JOB_ID).sink_parquet(
+            new_path, compression="zstd", compression_level=3
+        )
 
         if not upload_file(new_path, path):
             raise IOError(f"Failed to upload {path}")
