@@ -412,7 +412,10 @@ def test_set_starting_jobid(
     """Test API_TABLE_START_JOBID to set starting jobid for table ingestion."""
     import odin.ingestion.afc.afc_archive as afc_archive
 
-    # If there are prior parquet files, return greatest of either previous job_id or starting job_id
+    # jobid_start_id is inclusive, but api_job_ids takes the job_id to start after
+
+    # If there are prior parquet files, start after the greater of the previous job_id and
+    # the job_id before jobid_start_id
     for max_job_id, jobid_start_id in [(100, 1000), (2000, 100)]:
         afc_archive.API_TABLE_START_JOBID = {"test_table": jobid_start_id}
         list_objects.return_value = [True]
@@ -422,11 +425,11 @@ def test_set_starting_jobid(
         job.setup_job()
         job.load_job_ids()
 
-        expected_start_jobid = max(max_job_id, jobid_start_id)
+        expected_start_jobid = max(max_job_id, jobid_start_id - 1)
         api_job_ids.assert_called_with(expected_start_jobid)
 
     # If there are no prior parquet files found, should always go from starting job_id
-    for jobid_start_id in [0, 100, 1000]:
+    for jobid_start_id in [1, 100, 1000]:
         afc_archive.API_TABLE_START_JOBID = {"test_table": jobid_start_id}
         list_objects.return_value = 0
         ds_metadata_min_max.return_value = None
@@ -435,7 +438,7 @@ def test_set_starting_jobid(
         job.setup_job()
         job.load_job_ids()
 
-        api_job_ids.assert_called_with(jobid_start_id)
+        api_job_ids.assert_called_with(jobid_start_id - 1)
 
 
 # ===========================================================================

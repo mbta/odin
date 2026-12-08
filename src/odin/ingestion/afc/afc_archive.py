@@ -28,6 +28,7 @@ from odin.utils.locations import AFC_DATA
 from odin.utils.locations import AFC_RESTRICTED
 from odin.utils.locations import AFC_STATUS
 from odin.utils.locations import DATA_SPRINGBOARD
+from odin.utils.aws.ecs import AWS_ENV
 from odin.utils.aws.s3 import list_objects, s3_folder
 from odin.utils.aws.s3 import download_object
 from odin.utils.aws.s3 import upload_file
@@ -58,14 +59,14 @@ NEXT_RUN_BETA = 60 * 15  # 15 minutes
 
 API_ROOT = os.getenv("AFC_ROOT", "")
 
-# Data starts loading AFTER the job_id specified here
+# First job_id to load (inclusive)
 API_TABLE_START_JOBID = {}
-if os.getenv("ECS_TASK_GROUP", "").startswith("family:odin-prod"):
+if AWS_ENV.lower() == "prod":
     API_TABLE_START_JOBID.update(
         {
-            "v_salesdetail": 10607794,
-            "v_salestransaction": 10607904,
-            "v_media": 19897407,
+            "v_salesdetail": 10607795,
+            "v_salestransaction": 10607905,
+            "v_media": 19897408,
         }
     )
 
@@ -463,7 +464,8 @@ class ArchiveAFCAPI(OdinJob):
             _, last_exported_id = ds_metadata_min_max(
                 ds_from_path(f"s3://{self.export_folder}"), "job_id"
             )
-        self.pq_job_id = max(last_exported_id, API_TABLE_START_JOBID.get(self.table, 0))
+        # pq_job_id is the last job_id already loaded, so start one before the first wanted
+        self.pq_job_id = max(last_exported_id, API_TABLE_START_JOBID.get(self.table, 1) - 1)
         self.max_job_id = 0
 
         log.complete(pq_job_id=self.pq_job_id)
