@@ -13,6 +13,7 @@ from typing import Optional
 import psutil
 import sentry_sdk
 
+
 def free_disk_bytes() -> int:
     """Bytes of free disk space in root partition."""
     _, _, free_disk_bytes = shutil.disk_usage("/")
