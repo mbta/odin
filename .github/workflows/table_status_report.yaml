@@ -48,10 +48,10 @@ jobs:
         with:
           python-version: "3.13"
 
-      # The status script only touches S3 via odin.utils.aws.s3, so it needs boto3 and
-      # psutil, not the full requirements.txt
+      # The status script uses S3 and the shared logger, so it needs boto3, psutil,
+      # and sentry-sdk, not the full requirements.txt
       - name: Install Dependencies
-        run: pip install boto3 psutil
+        run: pip install boto3 psutil sentry-sdk
 
       - name: Configure AWS Credentials
         uses: aws-actions/configure-aws-credentials@v4
