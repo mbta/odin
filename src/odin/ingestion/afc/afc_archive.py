@@ -574,9 +574,11 @@ class ArchiveAFCAPI(OdinJob):
                     time.sleep(REQUEST_RETRY_DELAY_SECS)
 
         log.add_metadata(print_log=False, last_exception=str(last_exc))
-        error = IOError("Failed to download and convert JSON file.")
-        log.failed(error)
-        raise error from last_exc
+        try:
+            raise IOError("Failed to download and convert JSON file.") from last_exc
+        except OSError as error:
+            log.failed(error)
+            raise
 
     def load_job_ids(self) -> None:
         """
