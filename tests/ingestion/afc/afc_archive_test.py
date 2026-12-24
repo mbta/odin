@@ -927,19 +927,58 @@ def test_public_columns_include_job_id():
     assert not no_job_id, f"API_RESTRICTED_PUBLIC_COLUMNS must include job_id: {no_job_id}"
 
 
-def test_status_keys_are_unique_per_copy():
-    """Restricted copies get a suffixed status key; dataset folders keep the bare name."""
-    from odin.ingestion.afc.afc_tables import API_STATUS_KEYS_INSTANCE
-    from odin.ingestion.afc.afc_tables import afc_status_key
+def test_status_keys_per_copy(dual_config):
+    """Each archived copy gets one status key; restricted copies are suffixed."""
+    from odin.ingestion.afc.afc_tables import afc_status_keys
 
-    assert afc_status_key("v_media", True) == "v_media__restricted"
-    assert afc_status_key("v_media", False) == "v_media"
-    # Tests resolve to the alpha instance, which holds both configured restricted tables.
-    assert {"v_media", "v_media__restricted", "v_person__restricted"} <= set(
-        API_STATUS_KEYS_INSTANCE
-    )
-    assert "v_person" not in API_STATUS_KEYS_INSTANCE
-    assert len(API_STATUS_KEYS_INSTANCE) == len(set(API_STATUS_KEYS_INSTANCE))
+    assert afc_status_keys(["v_public", "v_restricted", "v_dual"]) == [
+        "v_public",
+        "v_restricted__restricted",
+        "v_dual__restricted",
+        "v_dual",
+    ]
+
+
+@pytest.mark.parametrize("instance", ["alpha", "beta", "gamma", "delta"])
+def test_status_keys_are_unique_per_instance(instance: str):
+    """No two copies on one instance share a status object."""
+    from odin.ingestion.afc.afc_tables import API_TABLES_BY_INSTANCE
+    from odin.ingestion.afc.afc_tables import afc_status_keys
+
+    keys = afc_status_keys(API_TABLES_BY_INSTANCE[instance])
+    duplicates = sorted({k for k in keys if keys.count(k) > 1})
+    assert not duplicates, f"duplicate status keys on {instance}: {duplicates}"
+
+
+def test_tables_assigned_to_one_instance():
+    """Each table is archived by exactly one instance, so no two write the same objects."""
+    from odin.ingestion.afc.afc_tables import API_TABLES
+
+    duplicates = sorted({t for t in API_TABLES if API_TABLES.count(t) > 1})
+    assert not duplicates, f"tables assigned to more than one instance: {duplicates}"
+
+
+def test_restricted_tables_assigned_to_an_instance():
+    """A restricted table that no instance archives is a configuration mistake."""
+    from odin.ingestion.afc.afc_tables import API_TABLES
+    from odin.ingestion.afc.afc_tables import API_TABLES_RESTRICTED
+
+    unassigned = sorted(set(API_TABLES_RESTRICTED) - set(API_TABLES))
+    assert not unassigned, f"API_TABLES_RESTRICTED tables on no instance: {unassigned}"
+
+
+def test_restricted_only_tables_never_get_a_bare_key():
+    """A restricted table without a column allowlist publishes no public status object."""
+    from odin.ingestion.afc.afc_tables import API_RESTRICTED_PUBLIC_COLUMNS
+    from odin.ingestion.afc.afc_tables import API_TABLES
+    from odin.ingestion.afc.afc_tables import API_TABLES_RESTRICTED
+    from odin.ingestion.afc.afc_tables import afc_status_keys
+
+    keys = set(afc_status_keys(API_TABLES))
+    restricted_only = set(API_TABLES_RESTRICTED) - set(API_RESTRICTED_PUBLIC_COLUMNS)
+    leaked = sorted(restricted_only & keys)
+    assert not leaked, f"restricted-only tables with a public status key: {leaked}"
+    assert {f"{t}__restricted" for t in API_TABLES_RESTRICTED} <= keys
 
 
 def test_job_copies_use_separate_folders_and_status_keys(dual_config):
