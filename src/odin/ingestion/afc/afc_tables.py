@@ -26,7 +26,6 @@ API_TABLES_ALPHA = [
     "v_paramgroupitem",
     "v_payment_method_instances",
     "v_payment_methods",
-    "v_person",
     "v_product_templates",
     "v_rms",
     "v_rms_ledgers",
@@ -55,6 +54,7 @@ API_TABLES_BETA: list[str] = [
     "v_mainshift",
     "v_trips",
     "v_cashless_payments",
+    "v_person",
 ]
 
 API_TABLES_GAMMA: list[str] = []
