@@ -119,8 +119,14 @@ def local_tables(tmp_path: Path) -> Path:
     return tmp_path
 
 
-def test_create_fares_db_comments(local_tables: Path):
+def test_create_fares_db_comments(local_tables: Path, monkeypatch: pytest.MonkeyPatch):
     """AFC views get comments matched by table name; non-AFC views with same name do not."""
+    # create_fares_db creates a credential_chain S3 secret, which fails validation when no AWS
+    # credentials are found (e.g. CI). Use fake credentials and ignore any local AWS config.
+    monkeypatch.setenv("AWS_ACCESS_KEY_ID", "testing")
+    monkeypatch.setenv("AWS_SECRET_ACCESS_KEY", "testing")
+    monkeypatch.setenv("AWS_CONFIG_FILE", os.devnull)
+    monkeypatch.setenv("AWS_SHARED_CREDENTIALS_FILE", os.devnull)
     data = local_tables / "data"
     template = Template(
         f"{DROP_VIEW} CREATE VIEW $schema.$table AS "
