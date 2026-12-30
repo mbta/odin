@@ -26,7 +26,6 @@ API_TABLES_ALPHA = [
     "v_paramgroupitem",
     "v_payment_method_instances",
     "v_payment_methods",
-    "v_person",
     "v_product_templates",
     "v_rms",
     "v_rms_ledgers",
@@ -55,6 +54,7 @@ API_TABLES_BETA: list[str] = [
     "v_mainshift",
     "v_trips",
     "v_cashless_payments",
+    "v_person",
 ]
 
 API_TABLES_GAMMA: list[str] = []
@@ -134,15 +134,22 @@ def afc_status_key(table: str, restricted: bool) -> str:
     return f"{table}__restricted" if restricted else table
 
 
+def afc_status_keys(tables: list[str]) -> list[str]:
+    """Status objects that archiving `tables` publishes, one per archived copy."""
+    keys: list[str] = []
+    for table in tables:
+        if has_restricted_copy(table):
+            keys.append(afc_status_key(table, restricted=True))
+        if has_public_copy(table):
+            keys.append(afc_status_key(table, restricted=False))
+    return keys
+
+
 API_TABLES = API_TABLES_ALPHA + API_TABLES_BETA + API_TABLES_GAMMA + API_TABLES_DELTA
 
 _ODIN_INSTANCE = get_odin_instance()
 API_TABLES_INSTANCE = API_TABLES_BY_INSTANCE[_ODIN_INSTANCE]
 
+
 # Status objects this instance is expected to publish, one per archived copy
-API_STATUS_KEYS_INSTANCE: list[str] = []
-for _table in API_TABLES_INSTANCE:
-    if has_restricted_copy(_table):
-        API_STATUS_KEYS_INSTANCE.append(afc_status_key(_table, restricted=True))
-    if has_public_copy(_table):
-        API_STATUS_KEYS_INSTANCE.append(afc_status_key(_table, restricted=False))
+API_STATUS_KEYS_INSTANCE = afc_status_keys(API_TABLES_INSTANCE)
