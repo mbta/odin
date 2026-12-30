@@ -13,11 +13,20 @@ from unittest.mock import call
 import polars as pl
 import pytest
 
+from odin.ingestion.afc import afc_archive
 from odin.ingestion.afc.afc_archive import API_COUNT_LIMIT
 from odin.ingestion.afc.afc_archive import APICounts
 from odin.ingestion.afc.afc_archive import ArchiveAFCAPI
 from odin.ingestion.afc.afc_archive import make_pl_schema
+from odin.ingestion.afc.afc_archive import schedule_afc_archive
 from odin.ingestion.afc.afc_archive import verify_downloads
+from odin.ingestion.afc.afc_tables import API_RESTRICTED_PUBLIC_COLUMNS
+from odin.ingestion.afc.afc_tables import API_TABLES
+from odin.ingestion.afc.afc_tables import API_TABLES_BY_INSTANCE
+from odin.ingestion.afc.afc_tables import API_TABLES_RESTRICTED
+from odin.ingestion.afc.afc_tables import afc_status_keys
+from odin.ingestion.afc.afc_tables import has_public_copy
+from odin.ingestion.afc.afc_tables import has_restricted_copy
 from odin.utils.aws.s3 import S3Object
 from odin.utils.parquet import ds_from_path
 from odin.utils.status import utc_now
@@ -396,7 +405,6 @@ _FakeSchema = MagicMock()
 _FakeSchema.len.return_value = 10000
 
 
-@patch.dict("odin.ingestion.afc.afc_archive.API_TABLE_START_JOBID", {"test_table": 123})
 @patch("odin.ingestion.afc.afc_archive.list_objects")
 @patch("odin.ingestion.afc.afc_archive.ds_metadata_min_max")
 @patch.object(ArchiveAFCAPI, "make_request", return_value=_FakeRequestResponse)
@@ -410,33 +418,31 @@ def test_set_starting_jobid(
     list_objects: MagicMock,
 ):
     """Test API_TABLE_START_JOBID to set starting jobid for table ingestion."""
-    import odin.ingestion.afc.afc_archive as afc_archive
-
     # jobid_start_id is inclusive, but api_job_ids takes the job_id to start after
 
     # If there are prior parquet files, start after the greater of the previous job_id and
     # the job_id before jobid_start_id
     for max_job_id, jobid_start_id in [(100, 1000), (2000, 100)]:
-        afc_archive.API_TABLE_START_JOBID = {"test_table": jobid_start_id}
         list_objects.return_value = [True]
         ds_metadata_min_max.return_value = (0, max_job_id)
 
-        job = ArchiveAFCAPI("test_table")
-        job.setup_job()
-        job.load_job_ids()
+        with patch.object(afc_archive, "API_TABLE_START_JOBID", {"test_table": jobid_start_id}):
+            job = ArchiveAFCAPI("test_table")
+            job.setup_job()
+            job.load_job_ids()
 
         expected_start_jobid = max(max_job_id, jobid_start_id - 1)
         api_job_ids.assert_called_with(expected_start_jobid)
 
     # If there are no prior parquet files found, should always go from starting job_id
     for jobid_start_id in [1, 100, 1000]:
-        afc_archive.API_TABLE_START_JOBID = {"test_table": jobid_start_id}
         list_objects.return_value = 0
         ds_metadata_min_max.return_value = None
 
-        job = ArchiveAFCAPI("test_table")
-        job.setup_job()
-        job.load_job_ids()
+        with patch.object(afc_archive, "API_TABLE_START_JOBID", {"test_table": jobid_start_id}):
+            job = ArchiveAFCAPI("test_table")
+            job.setup_job()
+            job.load_job_ids()
 
         api_job_ids.assert_called_with(jobid_start_id - 1)
 
@@ -899,9 +905,6 @@ def dual_config():
 
 def test_has_copy(dual_config):
     """Each table is archived to the schemas its configuration allows."""
-    from odin.ingestion.afc.afc_tables import has_public_copy
-    from odin.ingestion.afc.afc_tables import has_restricted_copy
-
     assert has_public_copy("v_public") and not has_restricted_copy("v_public")
     assert has_restricted_copy("v_restricted") and not has_public_copy("v_restricted")
     assert has_restricted_copy("v_dual") and has_public_copy("v_dual")
@@ -909,9 +912,6 @@ def test_has_copy(dual_config):
 
 def test_public_column_tables_are_restricted():
     """Every table with a public column allowlist is a restricted table."""
-    from odin.ingestion.afc.afc_tables import API_RESTRICTED_PUBLIC_COLUMNS
-    from odin.ingestion.afc.afc_tables import API_TABLES_RESTRICTED
-
     not_restricted = set(API_RESTRICTED_PUBLIC_COLUMNS) - set(API_TABLES_RESTRICTED)
     assert not not_restricted, (
         f"API_RESTRICTED_PUBLIC_COLUMNS tables missing from API_TABLES_RESTRICTED: "
@@ -921,16 +921,12 @@ def test_public_column_tables_are_restricted():
 
 def test_public_columns_include_job_id():
     """Every public column allowlist includes job_id."""
-    from odin.ingestion.afc.afc_tables import API_RESTRICTED_PUBLIC_COLUMNS
-
     no_job_id = [t for t, cols in API_RESTRICTED_PUBLIC_COLUMNS.items() if "job_id" not in cols]
     assert not no_job_id, f"API_RESTRICTED_PUBLIC_COLUMNS must include job_id: {no_job_id}"
 
 
 def test_status_keys_per_copy(dual_config):
     """Each archived copy gets one status key; restricted copies are suffixed."""
-    from odin.ingestion.afc.afc_tables import afc_status_keys
-
     assert afc_status_keys(["v_public", "v_restricted", "v_dual"]) == [
         "v_public",
         "v_restricted__restricted",
@@ -942,9 +938,6 @@ def test_status_keys_per_copy(dual_config):
 @pytest.mark.parametrize("instance", ["alpha", "beta", "gamma", "delta"])
 def test_status_keys_are_unique_per_instance(instance: str):
     """No two copies on one instance share a status object."""
-    from odin.ingestion.afc.afc_tables import API_TABLES_BY_INSTANCE
-    from odin.ingestion.afc.afc_tables import afc_status_keys
-
     keys = afc_status_keys(API_TABLES_BY_INSTANCE[instance])
     duplicates = sorted({k for k in keys if keys.count(k) > 1})
     assert not duplicates, f"duplicate status keys on {instance}: {duplicates}"
@@ -952,28 +945,18 @@ def test_status_keys_are_unique_per_instance(instance: str):
 
 def test_tables_assigned_to_one_instance():
     """Each table is archived by exactly one instance, so no two write the same objects."""
-    from odin.ingestion.afc.afc_tables import API_TABLES
-
     duplicates = sorted({t for t in API_TABLES if API_TABLES.count(t) > 1})
     assert not duplicates, f"tables assigned to more than one instance: {duplicates}"
 
 
 def test_restricted_tables_assigned_to_an_instance():
     """A restricted table that no instance archives is a configuration mistake."""
-    from odin.ingestion.afc.afc_tables import API_TABLES
-    from odin.ingestion.afc.afc_tables import API_TABLES_RESTRICTED
-
     unassigned = sorted(set(API_TABLES_RESTRICTED) - set(API_TABLES))
     assert not unassigned, f"API_TABLES_RESTRICTED tables on no instance: {unassigned}"
 
 
 def test_restricted_only_tables_never_get_a_bare_key():
     """A restricted table without a column allowlist publishes no public status object."""
-    from odin.ingestion.afc.afc_tables import API_RESTRICTED_PUBLIC_COLUMNS
-    from odin.ingestion.afc.afc_tables import API_TABLES
-    from odin.ingestion.afc.afc_tables import API_TABLES_RESTRICTED
-    from odin.ingestion.afc.afc_tables import afc_status_keys
-
     keys = set(afc_status_keys(API_TABLES))
     restricted_only = set(API_TABLES_RESTRICTED) - set(API_RESTRICTED_PUBLIC_COLUMNS)
     leaked = sorted(restricted_only & keys)
@@ -1112,8 +1095,6 @@ def test_write_status_restricted_copy_uses_suffixed_key(dual_config):
 
 def test_schedule_afc_archive_schedules_each_copy(dual_config):
     """Dual tables get one scheduled job per copy."""
-    from odin.ingestion.afc.afc_archive import schedule_afc_archive
-
     schedule = MagicMock()
     with patch(
         "odin.ingestion.afc.afc_archive.API_TABLES_INSTANCE", ["v_public", "v_restricted", "v_dual"]
