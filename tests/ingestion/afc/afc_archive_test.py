@@ -1,8 +1,10 @@
+import gzip
 import json
 import os
 import re
 import shutil
 import time
+from io import BytesIO
 from datetime import datetime
 from datetime import timedelta
 from typing import Generator
@@ -12,9 +14,9 @@ from unittest.mock import call
 
 import polars as pl
 import pytest
+import urllib3
 
 from odin.ingestion.afc.afc_archive import API_COUNT_LIMIT
-from odin.ingestion.afc.afc_archive import APICounts
 from odin.ingestion.afc.afc_archive import ArchiveAFCAPI
 from odin.ingestion.afc.afc_archive import make_pl_schema
 from odin.ingestion.afc.afc_archive import verify_downloads
@@ -23,33 +25,102 @@ from odin.utils.parquet import ds_from_path
 from odin.utils.status import utc_now
 
 
-@patch.object(ArchiveAFCAPI, "make_request")
-@patch("shutil.copyfileobj")
-@patch("gzip.open")
-@patch("odin.ingestion.afc.afc_archive.verify_downloads")
-def test_download_json(
-    verify_downloads: MagicMock,
-    gzip_open: MagicMock,
-    copyfileobj: MagicMock,
-    make_request: MagicMock,
-):
-    """Test download_json method of ArchiveAFCAPI"""
+VALID_NDJSON = b'{"job_id":1}\n'
+
+
+@pytest.fixture
+def download_job(tmp_path) -> ArchiveAFCAPI:
+    """Create an AFC job that downloads into a temporary directory."""
     job = ArchiveAFCAPI("test_table")
-    job.reset_tmpdir()
-    job.schema = None
-    mock_response = MagicMock()
-    mock_response.release_conn = lambda: None
+    job.tmpdir = str(tmp_path)
+    job.schema = pl.Schema({"job_id": pl.Int64()})
+    return job
 
-    # Require a single retry to succeed in the test.
-    make_request.side_effect = [IOError("Something happened!!"), mock_response]
 
-    test_download_jobs: APICounts = [{"jobId": 0, "dataCount": -1}, {"jobId": 10, "dataCount": -1}]
+def _gzip_response(data: bytes) -> MagicMock:
+    """
+    Build a streaming response from compressed bytes.
 
-    job.download_json(test_download_jobs)
+    Args:
+        data: Bytes to return from the response stream.
 
-    gzip_open.assert_called()
-    copyfileobj.assert_called()
-    verify_downloads.assert_called()
+    Returns:
+        A response mock that reads from the supplied bytes.
+    """
+    response = MagicMock()
+    response.read = BytesIO(data).read
+    return response
+
+
+@pytest.mark.parametrize(
+    "first_payload",
+    [
+        gzip.compress(VALID_NDJSON)[:-8],
+        gzip.compress(b'{"job_id":1}\nnot json\n'),
+    ],
+)
+@patch("odin.ingestion.afc.afc_archive.time.sleep")
+@patch.object(ArchiveAFCAPI, "make_request")
+def test_download_json_retries_bad_data(make_request, sleep, download_job, tmp_path, first_payload):
+    """It retries truncated gzip or malformed NDJSON without retaining partial files."""
+    first = _gzip_response(first_payload)
+    second = _gzip_response(gzip.compress(VALID_NDJSON))
+    make_request.side_effect = [first, second]
+
+    download_job.download_json([{"jobId": 1, "dataCount": 1}])
+
+    assert (tmp_path / "1.json").read_bytes() == VALID_NDJSON
+    assert not (tmp_path / "1.json.gz").exists()
+    first.release_conn.assert_called_once()
+    second.release_conn.assert_called_once()
+    sleep.assert_called_once_with(10)
+
+
+@patch("odin.ingestion.afc.afc_archive.time.sleep")
+@patch.object(ArchiveAFCAPI, "make_request")
+def test_download_json_exhausted_retries(make_request, sleep, download_job, tmp_path):
+    """It raises after exhausted retries and removes partial files."""
+    first = _gzip_response(gzip.compress(VALID_NDJSON)[:-8])
+    timeout = IOError("upstream timeout")
+    make_request.side_effect = [first, timeout, timeout]
+
+    with pytest.raises(IOError, match="Failed to download and convert JSON file") as error:
+        download_job.download_json([{"jobId": 1, "dataCount": 1}])
+
+    assert error.value.__cause__ is timeout
+    assert list(tmp_path.iterdir()) == []
+    first.release_conn.assert_called_once()
+    assert make_request.call_count == 3
+    assert sleep.call_count == 2
+
+
+@patch("odin.ingestion.afc.afc_archive.time.sleep")
+@patch.object(ArchiveAFCAPI, "make_request")
+def test_download_json_retries_interrupted_stream(make_request, sleep, download_job):
+    """It closes an interrupted stream instead of returning it to the pool."""
+    interrupted = MagicMock()
+    interrupted.read.side_effect = [b"partial", urllib3.exceptions.ProtocolError("broken")]
+    make_request.side_effect = [interrupted, _gzip_response(gzip.compress(VALID_NDJSON))]
+
+    download_job.download_json([{"jobId": 1, "dataCount": 1}])
+
+    interrupted.close.assert_called_once()
+    interrupted.release_conn.assert_not_called()
+    assert make_request.call_count == 2
+
+
+@patch("odin.ingestion.afc.afc_archive.time.sleep")
+@patch.object(ArchiveAFCAPI, "make_request")
+def test_download_json_does_not_retry_count_mismatch(make_request, sleep, download_job, tmp_path):
+    """It raises count mismatches without retrying or retaining downloaded files."""
+    make_request.return_value = _gzip_response(gzip.compress(VALID_NDJSON))
+
+    with pytest.raises(AssertionError, match="record counts"):
+        download_job.download_json([{"jobId": 1, "dataCount": 2}])
+
+    assert list(tmp_path.iterdir()) == []
+    make_request.assert_called_once()
+    sleep.assert_not_called()
 
 
 @patch.object(ArchiveAFCAPI, "api_job_ids")

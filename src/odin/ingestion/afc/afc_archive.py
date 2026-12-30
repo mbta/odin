@@ -71,6 +71,7 @@ if AWS_ENV.lower() == "prod":
     )
 
 REQUEST_RETRIES = 3
+REQUEST_RETRY_DELAY_SECS = 10
 
 # Page size requested from the /count endpoint. Also caps how much backlog the status
 # file can see in one call: a table more than this many jobs behind reports a floor.
@@ -415,7 +416,7 @@ class ArchiveAFCAPI(OdinJob):
                 break
             except Exception as exc:
                 last_exc = exc
-                time.sleep(10)
+                time.sleep(REQUEST_RETRY_DELAY_SECS)
         if r is None:
             log.failed(exception=last_exc)
             raise last_exc
@@ -503,11 +504,14 @@ class ArchiveAFCAPI(OdinJob):
 
     def download_json(self, download_jobs: APICounts) -> None:
         """
-        Download json.gz table file for AFC API.
+        Download and verify a gzipped AFC table batch, retrying failed attempts.
 
-        Only download json.gz table with known jobIdFrom and jobIdTo range.
+        Args:
+            download_jobs: Jobs to download, sorted by ascending job ID.
 
-        :param download_jobs: list of API jobId's to download (sorted by jobId - ascending)
+        Raises:
+            AssertionError: The download does not match the API count or schema.
+            OSError: All download, decompression, or parse attempts failed.
         """
         job_id_from = download_jobs[0]["jobId"]
         job_id_to = download_jobs[-1]["jobId"]
@@ -531,41 +535,50 @@ class ArchiveAFCAPI(OdinJob):
 
         json_path = os.path.join(self.tmpdir, f"{job_id_from}.json")
         gz_path = f"{json_path}.gz"
-        success = False
+        last_exc: Exception | None = None
         for retry_num in range(REQUEST_RETRIES):
             try:
                 r = self.make_request(url, fields=fields, preload_content=False)
-
-                # download json.gz file (as stream)
-                with open(gz_path, mode="wb") as gz_write:
-                    shutil.copyfileobj(r, gz_write)
+                try:
+                    with open(gz_path, mode="wb") as gz_write:
+                        shutil.copyfileobj(r, gz_write)
+                except Exception:
+                    r.close()
+                    raise
                 r.release_conn()
 
-                # convert to json.gz to json, so polars can be used
-                # json file should also produce more consistent disk and memory usage profiles
                 with gzip.open(gz_path, mode="rb") as gz_read, open(json_path, mode="wb") as json_w:
                     shutil.copyfileobj(gz_read, json_w)
 
+                verify_downloads(json_path, self.schema, download_jobs)
                 os.remove(gz_path)
-                success = True
-                break
-            except Exception as e:
+                log.complete()
+                return
+            except AssertionError as exc:
+                Path(gz_path).unlink(missing_ok=True)
+                Path(json_path).unlink(missing_ok=True)
+                log.failed(exc)
+                raise
+            except Exception as exc:
+                last_exc = exc
                 ProcessLog(
                     "download_json",
                     gz_path=gz_path,
                     json_path=json_path,
                     retrying=retry_num,
-                    exception=str(e),
+                    exception=str(exc),
                 )
+                Path(gz_path).unlink(missing_ok=True)
+                Path(json_path).unlink(missing_ok=True)
+                if retry_num < REQUEST_RETRIES - 1:
+                    time.sleep(REQUEST_RETRY_DELAY_SECS)
 
-                time.sleep(10)
-                continue
-
-        if success:
-            log.complete()
-        else:
-            log.failed(IOError("Failed to download and convert JSON file."))
-        verify_downloads(json_path, self.schema, download_jobs)
+        log.add_metadata(print_log=False, last_exception=str(last_exc))
+        try:
+            raise IOError("Failed to download and convert JSON file.") from last_exc
+        except OSError as error:
+            log.failed(error)
+            raise
 
     def load_job_ids(self) -> None:
         """
